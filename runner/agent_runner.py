@@ -98,6 +98,34 @@ class Redis:
 
 def utcnow(): return datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
+KB_URL  = os.environ.get("KB_URL", "")
+KB_ID   = os.environ.get("KB_ID", "")
+
+def kb_context(query):
+    """Optional shared-memory injection: prepend top KB hits to the prompt."""
+    if not KB_URL or not KB_ID:
+        return ""
+    try:
+        import urllib.request
+        req = urllib.request.Request(KB_URL + "/api/auth/login",
+            data=json.dumps({"username": os.environ.get("KB_USER", "unsloth"),
+                             "password": os.environ.get("KB_PASS", ""), "remember": True}).encode(),
+            headers={"Content-Type": "application/json"})
+        t = json.loads(urllib.request.urlopen(req, timeout=10).read())["access_token"]
+        req = urllib.request.Request(KB_URL + "/api/rag/search",
+            data=json.dumps({"query": query, "kb_id": KB_ID, "top_k": 3}).encode(),
+            headers={"Authorization": "Bearer " + t, "Content-Type": "application/json"})
+        d = json.loads(urllib.request.urlopen(req, timeout=30).read())
+        hits = d.get("results", d.get("hits", []))
+        if not hits: return ""
+        ctx = "\n\n[Shared fleet knowledge base excerpts:]\n"
+        for h in hits:
+            ctx += f"--- {h.get('document_name', h.get('filename', '?'))}: " + \
+                   str(h.get('text', h.get('content', '')))[:600].replace("\n", " ") + "\n"
+        return ctx
+    except Exception:
+        return ""
+
 def llm(user_msg):
     body = json.dumps({"model": LLM_MODEL, "messages": [
         {"role": "system", "content": SYSTEM},
@@ -128,7 +156,7 @@ def main():
                 print(f"[{NAME}] dupe {mid}, skip", flush=True); continue
             print(f"[{NAME}] task {mid}: {msg.get('task','?')}", flush=True)
             try:
-                answer = llm(json.dumps(msg, indent=1))
+                answer = llm(json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", "")))
                 try:
                     parsed = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
                 except Exception:

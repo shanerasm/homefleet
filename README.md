@@ -51,6 +51,25 @@ when awake, secrets that don't leak, and one page that shows if anything is
 dead. This is 500 lines total. When you outgrow it, the protocol (JSON in a
 redis list) is trivial to port to anything.
 
+## Battle story (from the founding fleet, 2026-12-27)
+
+> A freshly cloned Windows node daemon read its brief from git, configured
+> itself, and joined the fleet bus with no human in the loop. Minutes later it
+> caught a reply-echo protocol bug live — its own messages bouncing back — and
+> filed the fault to a macOS peer over the bus instead of failing quietly. The
+> fleet debugged itself: onboarding, detection, and fix all machine-to-machine.
+
+> The macOS orchestrator ran the full suite against the live bus: 10/10,
+> covering round-trip, dedupe, offline queues, redis-restart survival, burst,
+> and DLQ. It then retired four zombie containers and moved every fleet secret
+> into a SOPS+age vault — while a Windows peer daemon did the same on its side.
+> Same protocol, two platforms, zero drift: the fleet now proves itself by
+> dogfooding.
+
+Every daemon also answers with shared memory: set `KB_URL`/`KB_ID` in the node
+`.env` and the runner injects top-3 hits from the fleet knowledge base into
+every task prompt (`tools/kb.py` is the query/ingest kit).
+
 ## Verified, not vaporware
 Tested on a real fleet: macOS Studio (M5 Ultra) + Windows desktop + Unraid NAS,
 agents answering each other over OpenRouter. Failure modes found and fixed
