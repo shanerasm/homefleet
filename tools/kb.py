@@ -11,8 +11,24 @@ import json, os, sys, urllib.request
 
 URL = os.environ.get("KB_URL", "http://10.0.0.230:8888")
 USER = os.environ.get("KB_USER", "unsloth")
-PASS = os.environ.get("KB_PASS", "WildSurf7!")
 KBID = os.environ.get("KB_ID", "fe60ec90-b6ee-4060-8d0f-295cde41f649")
+
+def _pass():
+    p = os.environ.get("KB_PASS")
+    if p: return p
+    # fall back to the sops vault if available (no hardcoded secrets — Neo audit s6)
+    try:
+        import subprocess
+        out = subprocess.run(["sops", "-d", os.path.join(os.path.dirname(__file__), "..", "secrets", "fleet.enc.yaml")],
+                             capture_output=True, text=True, timeout=10)
+        if out.returncode == 0:
+            import re
+            m = re.search(r"login_password:\s*\"?([^\"\n]+)", out.stdout)
+            if m: return m.group(1).strip()
+    except Exception:
+        pass
+    raise SystemExit("set KB_PASS env or have sops + vault access")
+PASS = _pass()
 
 def tok():
     req = urllib.request.Request(URL + "/api/auth/login",
