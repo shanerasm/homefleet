@@ -55,6 +55,18 @@ REDIS_PW   = env("REDIS_PASSWORD")
 LLM_URL    = env("LLM_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 LLM_KEY    = env("LLM_API_KEY")
 LLM_MODEL  = env("LLM_MODEL", "openrouter/auto")
+LLM_LOCAL_URL   = env("LLM_LOCAL_URL", "")    # envelope v2: prefer_local routing (e.g. http://127.0.0.1:11434/v1)
+LLM_LOCAL_MODEL = env("LLM_LOCAL_MODEL", "")
+LLM_LOCAL_KEY   = env("LLM_LOCAL_KEY", "ollama")
+<<<<<<< HEAD
+SOPS_EXE        = env("SOPS_EXE", "")          # v2.4: KB_PASS pulled from vault at startup, not hardcoded
+VAULT_PATH      = env("VAULT_PATH", "")
+SOPS_KEY_FILE   = env("SOPS_AGE_KEY_FILE", "C:/Users/shane/.config/sops/age/keys.txt")
+=======
+MCP_URL   = env("MCP_URL", "")        # envelope v2.4: tool loop, e.g. http://127.0.0.1:8890/mcp
+TOOL_LOOP = env("TOOL_LOOP", "") == "1"
+MAX_STEPS = int(env("MAX_STEPS", "6"))
+>>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
 POLL_T     = int(env("POLL_TIMEOUT", "5"))
 SPOOL      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbox.jsonl")
 SYSTEM     = env("SYSTEM_PROMPT",
@@ -267,27 +279,123 @@ def kb_context(query):
     except Exception:
         return ""
 
-LLM_LOCAL_URL   = os.environ.get("LLM_LOCAL_URL", "")    # e.g. http://127.0.0.1:11434/v1
-LLM_LOCAL_MODEL = os.environ.get("LLM_LOCAL_MODEL", "")
-
-def llm(user_msg, prefer_local=False):
-    local = prefer_local and LLM_LOCAL_URL
-    base  = LLM_LOCAL_URL if local else LLM_URL
-    model = (LLM_LOCAL_MODEL if local else LLM_MODEL) or LLM_MODEL
+def _chat(url, key, model, user_msg):
     body = json.dumps({"model": model, "messages": [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": user_msg}]}).encode()
-    req = urllib.request.Request(base + "/chat/completions", data=body, headers={
-        "Authorization": f"Bearer {LLM_KEY}", "Content-Type": "application/json"})
+    req = urllib.request.Request(url + "/chat/completions", data=body, headers={
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read())["choices"][0]["message"]["content"]
+
+def llm(user_msg, prefer_local=False):
+    # v2.4 review point 4: prefer_local logs fallback reason; local 5xx fails fast to OpenRouter
+    if prefer_local and LLM_LOCAL_URL and LLM_LOCAL_MODEL:
+        try:
+            return _chat(LLM_LOCAL_URL, LLM_LOCAL_KEY, LLM_LOCAL_MODEL, user_msg)
+        except Exception as e:
+            print(f"[{NAME}] prefer_local endpoint failed ({e}); failing fast to OpenRouter", flush=True)
+    elif prefer_local:
+        print(f"[{NAME}] prefer_local requested but LLM_LOCAL_URL/LLM_LOCAL_MODEL unset; using OpenRouter", flush=True)
+    return _chat(LLM_URL, LLM_KEY, LLM_MODEL, user_msg)
+
+ECHO_FIELDS = ("workflow_id", "thread_id", "review_state", "parent_task_id")
+
+<<<<<<< HEAD
+def vault_secret(dotted_key):
+    """v2.4: read a secret from the sops vault at startup (e.g. studio.login_password)."""
+    if not (SOPS_EXE and VAULT_PATH) or not os.path.exists(SOPS_EXE) or not os.path.exists(VAULT_PATH):
+        return None
+    try:
+        import subprocess
+        env2 = dict(os.environ); env2["SOPS_AGE_KEY_FILE"] = SOPS_KEY_FILE
+        out = subprocess.run([SOPS_EXE, "-d", VAULT_PATH], capture_output=True, timeout=30, env=env2)
+        if out.returncode != 0:
+            return None
+        txt = out.stdout.decode(errors="replace")
+        parts = dotted_key.split(".")
+        section, leaf = parts[0], parts[-1]
+        m = re.search(rf"^{section}:\s*\n((?:[ \t]+.*\n?)*)", txt, re.M)
+        if not m:
+            return None
+        lm = re.search(rf"^{leaf}:\s*(\S+)", m.group(1), re.M)
+        return lm.group(1).strip() if lm else None
+    except Exception:
+        return None
+=======
+def _chat(messages, tools=None, prefer_local=False):
+    url, key, model = LLM_URL, LLM_KEY, LLM_MODEL
+    if prefer_local and LLM_LOCAL_URL and LLM_LOCAL_MODEL:
+        url, key, model = LLM_LOCAL_URL, LLM_LOCAL_KEY, LLM_LOCAL_MODEL
+    payload = {"model": model, "messages": messages}
+    if tools: payload["tools"] = tools
+    body = json.dumps(payload).encode()
+    req = urllib.request.Request(url + "/chat/completions", data=body, headers={
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return json.loads(r.read())["choices"][0]["message"]
+
+def mcp_call(name, args):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}}).encode()
+    req = urllib.request.Request(MCP_URL, data=body, headers={"Content-Type": "application/json"})
+    d = json.loads(urllib.request.urlopen(req, timeout=120).read())
+    res = d.get("result", {})
+    return "".join(c.get("text", "") for c in res.get("content", []))
+
+def mcp_tools():
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
+    req = urllib.request.Request(MCP_URL, data=body, headers={"Content-Type": "application/json"})
+    d = json.loads(urllib.request.urlopen(req, timeout=30).read())
+    return [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+            "parameters": t["inputSchema"]}} for t in d.get("result", {}).get("tools", [])]
+
+def run_tool_loop(user_content, prefer_local=False):
+    """v2.4: multi-step agent loop, LLM <-> MCP tools, capped at MAX_STEPS."""
+    msgs = [{"role": "system", "content": SYSTEM},
+            {"role": "user", "content": user_content}]
+    try:
+        tools = mcp_tools()
+    except Exception as e:
+        print(f"[{NAME}] mcp unavailable ({e}); single-shot fallback", flush=True)
+        tools = None
+    if not tools:
+        return _chat(msgs, prefer_local=prefer_local).get("content") or ""
+    for step in range(MAX_STEPS):
+        m = _chat(msgs, tools=tools, prefer_local=prefer_local)
+        tcs = m.get("tool_calls")
+        if not tcs:
+            return m.get("content") or ""
+        msgs.append(m)
+        for tc in tcs:
+            fname = tc["function"]["name"]
+            try:
+                fargs = json.loads(tc["function"].get("arguments") or "{}")
+            except Exception:
+                fargs = {}
+            try:
+                out = mcp_call(fname, fargs)
+                print(f"[{NAME}] step {step+1}: {fname}({list(fargs)[:3]}) -> {len(out)} chars", flush=True)
+            except Exception as e:
+                out = f"tool error: {e}"
+            msgs.append({"role": "tool", "tool_call_id": tc.get("id"), "content": out[:4000]})
+    return "(max steps reached without final answer)"
+>>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
 
 def main():
     r = Redis(REDIS_URL, REDIS_PW)
     qs = my_queues(r)
     _rotate()
     requeue_unprocessed(r)
-    print(f"[{NAME}] runner v2.2 up, polling: {', '.join(qs)}", flush=True)
+    # v2.4: KB_PASS from vault (not hardcoded) when not set in env
+    if not os.environ.get("KB_PASS"):
+        vp = vault_secret("studio.login_password")
+        if vp:
+            os.environ["KB_PASS"] = vp
+            print(f"[{NAME}] KB_PASS pulled from sops vault (studio.login_password)", flush=True)
+        else:
+            print(f"[{NAME}] WARNING: KB_PASS unset and vault fetch failed; KB injection will no-op", flush=True)
+    print(f"[{NAME}] runner v2.4 up (envelope v2), polling: {', '.join(qs)}", flush=True)
     backoff = 5
     while True:
         try:
@@ -308,7 +416,6 @@ def main():
                 print(f"[{NAME}] reply {mid} from {msg.get('from')} [{msg.get('status')}]: "
                       f"{str(msg.get('summary'))[:200]}", flush=True)
                 continue
-<<<<<<< HEAD
             ttl = msg.get("ttl_sec")
             if ttl:
                 try:
@@ -318,8 +425,14 @@ def main():
                         continue
                 except Exception:
                     pass
-            if not r("SET", f"fleet:seen:{NAME}:{mid}", "1", "NX", "EX", 172800):
-                print(f"[{NAME}] dupe {mid}, skip", flush=True)
+            # envelope v2: idempotency key (side-effect safe) + retry-aware seen key
+            idem = str(msg.get("idem_key") or mid)
+            rc = 0
+            try: rc = int(msg.get("retry_count", 0) or 0)
+            except Exception: pass
+            seen_key = f"fleet:seen:{NAME}:{idem}" + (f":r{rc}" if rc else "")
+            if not r("SET", seen_key, "1", "NX", "EX", 172800):
+                print(f"[{NAME}] dupe {mid} (idem={idem} r{rc}), skip", flush=True)
                 continue
             if lint(msg):
                 r("LPUSH", "fleet:dlq", raw)
@@ -331,64 +444,68 @@ def main():
                 r("LPUSH", f"fleet:queue:{resolve(r, msg.get('from'))}", warn)
                 print(f"[{NAME}] LINT REJECT {mid} -> dlq + warning sent", flush=True)
                 continue
-=======
-            # envelope v2: idem_key wins over id for dedupe (side-effect safe)
-            dedupe_key = str(msg.get("idem_key") or mid)
-            if not r("SET", f"fleet:seen:{NAME}:{dedupe_key}", "1", "NX", "EX", 86400):
-                print(f"[{NAME}] dupe {dedupe_key}, skip", flush=True); continue
->>>>>>> fde77f4 (roadmap step1+2: redis replica live (mac), agentbus killed -> fleet session queues, envelope v2 shipped+verified, kb-ingest cron + drift alert live)
-            print(f"[{NAME}] task {mid}: {msg.get('task','?')}", flush=True)
-            # envelope v2: deadline check before dispatch
+            # envelope v2: deadline check BEFORE dispatch
+            dest = resolve(r, msg.get("from"))
             dl = msg.get("deadline_epoch")
-            if dl and time.time() > float(dl):
-                reply = json.dumps({"id": mid, "from": NAME, "to": msg.get("from"),
-                    "utc": utcnow(), "status": "escalated",
-                    "summary": f"deadline passed ({dl}); task not executed",
-                    "note": "re-task with a new deadline or raise max_retries"})
-                r("LPUSH", f"fleet:queue:{msg.get('from', NAME)}", reply)
-                print(f"[{NAME}] {mid} ESCALATED (deadline)", flush=True)
-                continue
+            if dl:
+                try:
+                    if time.time() > float(dl):
+                        echo = {k: msg[k] for k in ECHO_FIELDS if k in msg}
+                        # v2.4 review point 1: stay inside the status enum; escalation is machine-coded
+                        esc = json.dumps({"v": 2, "id": mid, "from": NAME, "to": dest, "utc": utcnow(),
+                                          "status": "needs-human",
+                                          "escalated": True,
+                                          "escalation_reason": "ESCALATED_HUMAN",
+                                          "summary": "ESCALATED_HUMAN: task deadline_epoch passed before dispatch; not processed.",
+                                          "note": "deadline check on windows-pc runner v2.4 (no ntfy on this node yet)",
+                                          **echo})
+                        r("LPUSH", f"fleet:queue:{dest}", esc)
+                        print(f"[{NAME}] {mid} DEADLINE EXPIRED -> escalated", flush=True)
+                        continue
+                except Exception:
+                    pass
+            print(f"[{NAME}] task {mid}: {msg.get('task','?')}", flush=True)
             try:
+<<<<<<< HEAD
+                if msg.get("test_force_error"):  # v2.4: deterministic failure hook for retry self-tests
+                    raise RuntimeError("test_force_error hook fired")
                 answer = llm(json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", "")),
                              prefer_local=bool(msg.get("prefer_local")))
+=======
+                _uc = json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", ""))
+                answer = run_tool_loop(_uc, prefer_local=bool(msg.get("prefer_local"))) if (TOOL_LOOP and MCP_URL) \
+                    else llm(_uc, prefer_local=bool(msg.get("prefer_local")))
+>>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
                 try:
                     parsed = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
                 except Exception:
                     parsed = {"status": "done", "summary": answer[:500], "note": None}
                 status = parsed.get("status", "done")
             except Exception as e:
-                # envelope v2: retry budget before the DLQ
-                rc = int(msg.get("retry_count", 0)); mr = int(msg.get("max_retries", 2))
-                if rc < mr:
-                    msg["retry_count"] = rc + 1
-                    r("LPUSH", queue, json.dumps(msg))
-                    print(f"[{NAME}] {mid} llm error, retry {rc+1}/{mr}: {e}", flush=True)
+                # envelope v2: retry budget before DLQ
+                mr = 0
+                try: mr = int(msg.get("max_retries", 0) or 0)
+                except Exception: pass
+                if mr and rc < mr:
+                    msg2 = dict(msg); msg2["retry_count"] = rc + 1; msg2["utc"] = utcnow()
+                    r("LPUSH", f"fleet:queue:{NAME}", json.dumps(msg2))
+                    print(f"[{NAME}] {mid} LLM fail, requeue retry {rc+1}/{mr}: {e}", flush=True)
                     continue
-                parsed = {"summary": f"runner error after {rc} retries: {e}", "note": None}
+                parsed = {"summary": f"runner error: {e}", "note": None}
                 status = "failed"
                 r("LPUSH", "fleet:dlq", raw)
-            dest = resolve(r, msg.get("from"))
+            echo = {k: msg[k] for k in ECHO_FIELDS if k in msg}
             summary_out = redact(str(parsed.get("summary", "")))
             note_out = redact(parsed.get("note"))
-            reply = json.dumps({"v": 1, "id": mid, "from": NAME, "to": dest,
+            reply = json.dumps({"v": 2, "id": mid, "from": NAME, "to": dest,
                                 "utc": utcnow(), "status": status,
-<<<<<<< HEAD
                                 "summary": summary_out,
-                                "note": note_out})
+                                "note": note_out, **echo})
             r("LPUSH", f"fleet:queue:{dest}", reply)
             if dest != msg.get("from"):
                 r("LPUSH", f"agentbus:queue:{msg.get('from')}", reply)  # legacy mirror
             spool({"utc": utcnow(), "id": mid, "status": "processed"})
             print(f"[{NAME}] replied {mid} -> {dest} [{status}]", flush=True)
-=======
-                                "workflow_id": msg.get("workflow_id"),
-                                "thread_id": msg.get("thread_id"),
-                                "review_state": msg.get("review_state"),
-                                "summary": parsed.get("summary", ""),
-                                "note": parsed.get("note")})
-            r("LPUSH", f"fleet:queue:{msg.get('from', NAME)}", reply)
-            print(f"[{NAME}] replied {mid} -> {msg.get('from')} [{status}]", flush=True)
->>>>>>> fde77f4 (roadmap step1+2: redis replica live (mac), agentbus killed -> fleet session queues, envelope v2 shipped+verified, kb-ingest cron + drift alert live)
         except KeyboardInterrupt:
             break
         except Exception as e:
