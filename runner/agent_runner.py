@@ -58,15 +58,12 @@ LLM_MODEL  = env("LLM_MODEL", "openrouter/auto")
 LLM_LOCAL_URL   = env("LLM_LOCAL_URL", "")    # envelope v2: prefer_local routing (e.g. http://127.0.0.1:11434/v1)
 LLM_LOCAL_MODEL = env("LLM_LOCAL_MODEL", "")
 LLM_LOCAL_KEY   = env("LLM_LOCAL_KEY", "ollama")
-<<<<<<< HEAD
-SOPS_EXE        = env("SOPS_EXE", "")          # v2.4: KB_PASS pulled from vault at startup, not hardcoded
-VAULT_PATH      = env("VAULT_PATH", "")
-SOPS_KEY_FILE   = env("SOPS_AGE_KEY_FILE", "C:/Users/shane/.config/sops/age/keys.txt")
-=======
 MCP_URL   = env("MCP_URL", "")        # envelope v2.4: tool loop, e.g. http://127.0.0.1:8890/mcp
 TOOL_LOOP = env("TOOL_LOOP", "") == "1"
 MAX_STEPS = int(env("MAX_STEPS", "6"))
->>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
+SOPS_EXE        = env("SOPS_EXE", "")          # v2.4: KB_PASS pulled from vault at startup, not hardcoded
+VAULT_PATH      = env("VAULT_PATH", "")
+SOPS_KEY_FILE   = env("SOPS_AGE_KEY_FILE", "C:/Users/shane/.config/sops/age/keys.txt")
 POLL_T     = int(env("POLL_TIMEOUT", "5"))
 SPOOL      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbox.jsonl")
 SYSTEM     = env("SYSTEM_PROMPT",
@@ -301,32 +298,12 @@ def llm(user_msg, prefer_local=False):
 
 ECHO_FIELDS = ("workflow_id", "thread_id", "review_state", "parent_task_id")
 
-<<<<<<< HEAD
-def vault_secret(dotted_key):
-    """v2.4: read a secret from the sops vault at startup (e.g. studio.login_password)."""
-    if not (SOPS_EXE and VAULT_PATH) or not os.path.exists(SOPS_EXE) or not os.path.exists(VAULT_PATH):
-        return None
-    try:
-        import subprocess
-        env2 = dict(os.environ); env2["SOPS_AGE_KEY_FILE"] = SOPS_KEY_FILE
-        out = subprocess.run([SOPS_EXE, "-d", VAULT_PATH], capture_output=True, timeout=30, env=env2)
-        if out.returncode != 0:
-            return None
-        txt = out.stdout.decode(errors="replace")
-        parts = dotted_key.split(".")
-        section, leaf = parts[0], parts[-1]
-        m = re.search(rf"^{section}:\s*\n((?:[ \t]+.*\n?)*)", txt, re.M)
-        if not m:
-            return None
-        lm = re.search(rf"^{leaf}:\s*(\S+)", m.group(1), re.M)
-        return lm.group(1).strip() if lm else None
-    except Exception:
-        return None
-=======
-def _chat(messages, tools=None, prefer_local=False):
+def _chat(messages, tools=None, prefer_local=False, model_override=None):
     url, key, model = LLM_URL, LLM_KEY, LLM_MODEL
     if prefer_local and LLM_LOCAL_URL and LLM_LOCAL_MODEL:
         url, key, model = LLM_LOCAL_URL, LLM_LOCAL_KEY, LLM_LOCAL_MODEL
+    if model_override:
+        url, key, model = LLM_URL, LLM_KEY, model_override  # envelope v2.5: review_model pins family (e.g. google/gemini-3.5-flash reviews anthropic-authored work)
     payload = {"model": model, "messages": messages}
     if tools: payload["tools"] = tools
     body = json.dumps(payload).encode()
@@ -350,7 +327,7 @@ def mcp_tools():
     return [{"type": "function", "function": {"name": t["name"], "description": t["description"],
             "parameters": t["inputSchema"]}} for t in d.get("result", {}).get("tools", [])]
 
-def run_tool_loop(user_content, prefer_local=False):
+def run_tool_loop(user_content, prefer_local=False, model_override=None):
     """v2.4: multi-step agent loop, LLM <-> MCP tools, capped at MAX_STEPS."""
     msgs = [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": user_content}]
@@ -360,9 +337,9 @@ def run_tool_loop(user_content, prefer_local=False):
         print(f"[{NAME}] mcp unavailable ({e}); single-shot fallback", flush=True)
         tools = None
     if not tools:
-        return _chat(msgs, prefer_local=prefer_local).get("content") or ""
+        return _chat(msgs, prefer_local=prefer_local, model_override=model_override).get("content") or ""
     for step in range(MAX_STEPS):
-        m = _chat(msgs, tools=tools, prefer_local=prefer_local)
+        m = _chat(msgs, tools=tools, prefer_local=prefer_local, model_override=model_override)
         tcs = m.get("tool_calls")
         if not tcs:
             return m.get("content") or ""
@@ -380,7 +357,26 @@ def run_tool_loop(user_content, prefer_local=False):
                 out = f"tool error: {e}"
             msgs.append({"role": "tool", "tool_call_id": tc.get("id"), "content": out[:4000]})
     return "(max steps reached without final answer)"
->>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
+def vault_secret(dotted_key):
+    """v2.4: read a secret from the sops vault at startup (e.g. studio.login_password)."""
+    if not (SOPS_EXE and VAULT_PATH) or not os.path.exists(SOPS_EXE) or not os.path.exists(VAULT_PATH):
+        return None
+    try:
+        import subprocess
+        env2 = dict(os.environ); env2["SOPS_AGE_KEY_FILE"] = SOPS_KEY_FILE
+        out = subprocess.run([SOPS_EXE, "-d", VAULT_PATH], capture_output=True, timeout=30, env=env2)
+        if out.returncode != 0:
+            return None
+        txt = out.stdout.decode(errors="replace")
+        parts = dotted_key.split(".")
+        section, leaf = parts[0], parts[-1]
+        m = re.search(rf"^{section}:\s*\n((?:[ \t]+.*\n?)*)", txt, re.M)
+        if not m:
+            return None
+        lm = re.search(rf"^{leaf}:\s*(\S+)", m.group(1), re.M)
+        return lm.group(1).strip() if lm else None
+    except Exception:
+        return None
 
 def main():
     r = Redis(REDIS_URL, REDIS_PW)
@@ -466,16 +462,14 @@ def main():
                     pass
             print(f"[{NAME}] task {mid}: {msg.get('task','?')}", flush=True)
             try:
-<<<<<<< HEAD
+                _uc = json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", ""))
+                answer = run_tool_loop(_uc, prefer_local=bool(msg.get("prefer_local")),
+                                       model_override=msg.get("review_model")) if (TOOL_LOOP and MCP_URL) \
+                    else llm(_uc, prefer_local=bool(msg.get("prefer_local")))
                 if msg.get("test_force_error"):  # v2.4: deterministic failure hook for retry self-tests
                     raise RuntimeError("test_force_error hook fired")
                 answer = llm(json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", "")),
                              prefer_local=bool(msg.get("prefer_local")))
-=======
-                _uc = json.dumps(msg, indent=1) + kb_context(msg.get("summary", "") + " " + msg.get("task", ""))
-                answer = run_tool_loop(_uc, prefer_local=bool(msg.get("prefer_local"))) if (TOOL_LOOP and MCP_URL) \
-                    else llm(_uc, prefer_local=bool(msg.get("prefer_local")))
->>>>>>> c46b244 (step 3 DONE: MCP server (kb_search/status_append/queue_task/read_file sandboxed) + runner v2.4 tool loop, e2e verified)
                 try:
                     parsed = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
                 except Exception:
